@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>4G / 5G 网络拓扑图</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #f5f7fa;
+  color: #1f2937;
+  margin: 12px 16px;
+}
+h1 { font-size: 18px; margin: 0 0 8px; }
+h2.gen-banner {
+  font-size: 14px;
+  margin: 10px 0 6px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+h2.gen-banner span.legend { font-size: 12px; font-weight: 400; opacity: 0.85; }
+h2.gen-4g { background: #dbeafe; color: #1e40af; border-left: 4px solid #2563eb; }
+h2.gen-5g { background: #dcfce7; color: #166534; border-left: 4px solid #16a34a; }
+hr.gen-divider { border: none; border-top: 2px solid #cbd5e1; margin: 12px 0; }
+.summary {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  font-size: 13px;
+}
+.svg-card {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.svg-card svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 460px;
+}
+.svg-card.card-5g svg {
+  max-height: 210px;
+}
+.node-hover { cursor: pointer; transition: opacity 0.15s; }
+.node-hover:hover { opacity: 0.86; }
+.tooltip {
+  position: fixed;
+  display: none;
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
+  z-index: 9999;
+  white-space: pre-line;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.error-banner {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: 14px;
+}
+</style>
+</head>
+<body>
+<h1>4G / 5G 网络拓扑图 (5g-sig-analyzer)</h1>
+<div class="summary" id="summary-bar"><span>正在加载 topo.json ...</span></div>
+<div id="app"></div>
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+const tip = document.getElementById("tooltip");
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function bindTooltips() {
+  document.querySelectorAll("[data-tip]").forEach((el) => {
+    el.addEventListener("mousemove", (e) => {
+      tip.textContent = el.getAttribute("data-tip");
+      tip.style.display = "block";
+      tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 330) + "px";
+      tip.style.top = Math.min(e.clientY + 14, window.innerHeight - 160) + "px";
+    });
+    el.addEventListener("mouseleave", () => {
+      tip.style.display = "none";
+    });
+  });
+}
+
+function groupCoreNodes(nodes, groupByMmeGroup) {
+  if (!groupByMmeGroup) {
+    return [{ label: null, items: nodes }];
+  }
+  const map = new Map();
+  nodes.forEach((n) => {
+    const key = n.mme_group_id != null ? `GROUP ${n.mme_group_id}` : "未分组";
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(n);
+  });
+  return Array.from(map.entries()).map(([label, items]) => ({ label, items }));
+}
+
+function getSubnet24(ip) {
+  const parts = String(ip || "").split(".");
+  return parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}.0/24` : String(ip || "-");
+}
+
+function groupGtpuBySubnet(nodes) {
+  const map = new Map();
+  (nodes || []).forEach((n) => {
+    const sub = getSubnet24(n.ip);
+    if (!map.has(sub)) {
+      map.set(sub, { subnet: sub, count: 0, totalPkts: 0, items: [] });
+    }
+    const g = map.get(sub);
+    g.count += 1;
+    g.totalPkts += Number(n.pkts || 0);
+    g.items.push(n);
+  });
+  return Array.from(map.values()).sort((a, b) => b.totalPkts - a.totalPkts);
+}
+
+function buildGenSvg(cfg) {
+  const nodes = cfg.coreNodes || [];
+  const groups = groupCoreNodes(nodes, cfg.groupByMmeGroup);
+  const gtpu = cfg.gtpuNodes || [];
+  const gtpuSubnets = groupGtpuBySubnet(gtpu);
+  const maxGtpuShow = cfg.maxGtpuShow || 3;
+  const showSubnetStrip = Boolean(cfg.showSubnetStrip && gtpuSubnets.length > 0);
+
+  // Deduplicated real SGW IPs extracted from S1AP signaling (InitialContextSetup / E-RABSetup)
+  const realSgwSet = new Set();
+  const realSgwMap = new Map();
+  nodes.forEach((n) => {
+    if (n.sgw_ip) {
+      realSgwSet.add(n.sgw_ip);
+      if (!realSgwMap.has(n.sgw_ip)) realSgwMap.set(n.sgw_ip, []);
+      realSgwMap.get(n.sgw_ip).push(n.ip);
+    }
+  });
+  const realSgws = Array.from(realSgwSet);
+  const realSgwLines = [];
+  for (let i = 0; i < realSgws.length; i += 3) {
+    realSgwLines.push(realSgws.slice(i, i + 3).join("、"));
+  }
+
+  // Identical horizontal column coordinates for both 4G and 5G
+  const svgW = 1120;
+  const ranX = 24, ranW = 186, ranH = 70;
+  const grpX = 404, grpW = 248;
+  const coreX = 418, coreW = 220, coreH = 34;
+  const upX = 820, upW = 276, upH = 70;
+
+  const gapY = 6;
+  const grpPadTop = 22;
+  const grpPadBot = 8;
+  const grpGap = 10;
+  const padY = 10;
+
+  // Pre-compute middle column height
+  let midH = 0;
+  groups.forEach((g, gi) => {
+    if (g.label) midH += grpPadTop;
+    midH += g.items.length * coreH + Math.max(0, g.items.length - 1) * gapY;
+    if (g.label) {
+      midH += grpPadBot + (gi + 1 < groups.length ? grpGap : 0);
+    }
+  });
+
+  // Pre-compute right column (Real SGW + GTP-U) height so it NEVER clips
+  const realSgwBoxH = realSgws.length > 0 ? (22 + realSgwLines.length * 14 + 6) : 0;
+  const realSgwGap = realSgws.length > 0 ? 6 : 0;
+
+  const showGtpu = gtpu.slice(0, maxGtpuShow);
+  const extraGtpu = gtpu.length - showGtpu.length;
+  const gItemH = showSubnetStrip ? 26 : 30;
+  const gItemGap = showSubnetStrip ? 4 : 5;
+  const topSubnets = showSubnetStrip ? gtpuSubnets.slice(0, 2) : [];
+  const subnetStripH = showSubnetStrip ? (10 + topSubnets.length * 14 + 6) : 0;
+  const gPadTop = 22 + subnetStripH;
+  const gPadBot = extraGtpu > 0 ? 20 : 8;
+  const gtpuContH = gtpu.length > 0
+    ? (gPadTop + showGtpu.length * gItemH + Math.max(0, showGtpu.length - 1) * gItemGap + gPadBot)
+    : upH;
+  const rightColH = realSgwBoxH + realSgwGap + gtpuContH;
+
+  const totalH = Math.max(midH, rightColH, ranH) + padY * 2;
+
+  // Vertically center middle column inside totalH
+  let curY = Math.round((totalH - midH) / 2);
+  const grpLayouts = [];
+  const allBoxes = [];
+  groups.forEach((g, gi) => {
+    const startY = curY;
+    if (g.label) curY += grpPadTop;
+    g.items.forEach((n, idx) => {
+      const y = curY;
+      const cy = y + coreH / 2;
+      allBoxes.push({ n, x: coreX, y, w: coreW, h: coreH, cy });
+      curY += coreH + (idx + 1 < g.items.length ? gapY : 0);
+    });
+    if (g.label) {
+      curY += grpPadBot;
+      grpLayouts.push({
+        label: g.label,
+        x: grpX,
+        y: startY,
+        w: grpW,
+        h: curY - startY,
+        bg: gi % 2 === 0 ? "#eff6ff" : "#f8fafc",
+        border: gi % 2 === 0 ? "#93c5fd" : "#cbd5e1",
+        text: gi % 2 === 0 ? "#1e40af" : "#334155"
+      });
+      curY += grpGap;
+    }
+  });
+
+  const ranY = Math.round((totalH - ranH) / 2);
+  const ranCy = ranY + ranH / 2;
+  const rightTopY = Math.round((totalH - rightColH) / 2);
+  const realSgwY = rightTopY;
+  const upContY = rightTopY + realSgwBoxH + realSgwGap;
+  const upCy = rightTopY + rightColH / 2;
+
+  let parts = [];
+  parts.push(`<svg viewBox="0 0 ${svgW} ${totalH}" xmlns="http://www.w3.org/2000/svg">`);
+  parts.push(`
+    <defs>
+      <marker id="arr-${cfg.id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="${cfg.stroke}"/>
+      </marker>
+    </defs>
+  `);
+
+  // Group containers (background)
+  grpLayouts.forEach((gl) => {
+    parts.push(`
+      <rect x="${gl.x}" y="${gl.y}" width="${gl.w}" height="${gl.h}" rx="7"
+            fill="${gl.bg}" stroke="${gl.border}" stroke-width="1.2"/>
+      <text x="${gl.x + 10}" y="${gl.y + 15}" font-size="11" font-weight="700" fill="${gl.text}">${esc(gl.label)}</text>
+    `);
+  });
+
+  // Links: RAN -> Core & Core -> User Plane
+  allBoxes.forEach((b) => {
+    const n = b.n;
+    const x1 = ranX + ranW;
+    const y1 = ranCy;
+    const x2 = b.x;
+    const y2 = b.cy;
+    const cx1 = x1 + 92;
+    const cx2 = x2 - 92;
+    const shortLabel = `${cfg.protoLabel} ${n.sig_pkts}`;
+    const fullPkt = `${cfg.protoLabel} ${n.sig_pkts} + 心跳 ${n.hb_pkts} = ${n.total_pkts}`;
+    const tipText = [
+      `${cfg.ctrlIf} (${n.port})`,
+      `${cfg.ranName}: ${cfg.ran.ip || "-"}:${cfg.ran.port || "-"}`,
+      `${cfg.coreName}: ${(n.addrs || [n.ip]).join(", ")}`,
+      n.mme_group_id != null ? `MME_GROUP_ID: ${n.mme_group_id}  |  MME_CODE: ${n.mme_code != null ? n.mme_code : "-"}` : "",
+      n.sgw_ip ? `SGW IP (S1AP): ${n.sgw_ip}` : "",
+      `包数: ${fullPkt}`
+    ].filter(Boolean).join("\n");
+
+    const labelX = x2 - 64;
+    const labelY = y2 - 2;
+
+    parts.push(`
+      <g class="node-hover" data-tip="${esc(tipText)}">
+        <path d="M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}"
+              fill="none" stroke="${cfg.stroke}" stroke-width="${n.sig_pkts > 2000 ? 2.2 : 1.4}"
+              marker-end="url(#arr-${cfg.id})"/>
+        <rect x="${labelX - 38}" y="${labelY - 10}" width="76" height="15" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#e2e8f0" stroke-width="0.7"/>
+        <text x="${labelX}" y="${labelY + 1}" text-anchor="middle" font-size="10" fill="#334155" font-weight="600">${esc(shortLabel)}</text>
+      </g>
+    `);
+
+    const lineDash = gtpu.length > 0 ? "" : ' stroke-dasharray="4,3"';
+    const lineColor = gtpu.length > 0 ? cfg.stroke : "#cbd5e1";
+    parts.push(`
+      <path d="M ${b.x + b.w} ${b.cy} C ${b.x + b.w + 56} ${b.cy}, ${upX - 56} ${upCy}, ${upX} ${upCy}"
+            fill="none" stroke="${lineColor}" stroke-opacity="${gtpu.length > 0 ? 0.45 : 1}" stroke-width="1.2"${lineDash}/>
+    `);
+  });
+
+  // User-plane interface tag
+  const upLabelX = Math.round((coreX + coreW + upX) / 2);
+  parts.push(`
+    <rect x="${upLabelX - 48}" y="${upCy - 19}" width="96" height="17" rx="3" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="${upLabelX}" y="${upCy - 7}" text-anchor="middle" font-size="10" fill="#475569" font-weight="600">${esc(cfg.userIf)}</text>
+  `);
+
+  // RAN box (left)
+  const ranTip = [
+    `${cfg.ranName} (${cfg.ran.ip || "未识别"})`,
+    `端口: ${cfg.ran.port || "-"}`,
+    cfg.ran.plmn ? `PLMN: ${cfg.ran.plmn}` : "",
+    cfg.ran.tac ? `TAC: 0x${Number(cfg.ran.tac).toString(16)} (${cfg.ran.tac})` : ""
+  ].filter(Boolean).join("\n");
+  parts.push(`
+    <g class="node-hover" data-tip="${esc(ranTip)}">
+      <rect x="${ranX}" y="${ranY}" width="${ranW}" height="${ranH}" rx="8"
+            fill="${cfg.ranBg}" stroke="${cfg.stroke}" stroke-width="1.8"/>
+      <text x="${ranX + ranW / 2}" y="${ranY + 21}" text-anchor="middle" font-size="14" font-weight="700" fill="${cfg.ranText}">${esc(cfg.ranName)}</text>
+      <text x="${ranX + ranW / 2}" y="${ranY + 40}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">${esc(cfg.ran.ip || "无活跃节点")}</text>
+      <text x="${ranX + ranW / 2}" y="${ranY + 56}" text-anchor="middle" font-size="10" fill="#475569">${esc(cfg.ran.plmn ? `PLMN ${cfg.ran.plmn} · TAC 0x${Number(cfg.ran.tac).toString(16)}` : `端口 ${cfg.ran.port || "-"}`)}</text>
+    </g>
+  `);
+
+  // Compact Core boxes (middle)
+  allBoxes.forEach((b, idx) => {
+    const n = b.n;
+    const sub = n.mme_group_id != null
+      ? `GROUP ${n.mme_group_id} · CODE ${n.mme_code != null ? n.mme_code : "-"}`
+      : `端口 ${n.port} · ${cfg.protoLabel} ${n.sig_pkts}`;
+    const tipText = [
+      `${cfg.coreName} #${idx + 1}`,
+      `全部地址: ${(n.addrs || [n.ip]).join(", ")}`,
+      n.mme_group_id != null ? `MME_GROUP_ID: ${n.mme_group_id}  |  MME_CODE: ${n.mme_code != null ? n.mme_code : "-"}` : "",
+      n.sgw_ip ? `SGW IP (S1AP): ${n.sgw_ip}` : "",
+      `${cfg.protoLabel} ${n.sig_pkts} + 心跳 ${n.hb_pkts} = ${n.total_pkts}`
+    ].filter(Boolean).join("\n");
+
+    parts.push(`
+      <g class="node-hover" data-tip="${esc(tipText)}">
+        <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="5"
+              fill="#ffffff" stroke="${cfg.stroke}" stroke-width="${n.sig_pkts > 2000 ? 1.8 : 1.2}"/>
+        <rect x="${b.x}" y="${b.y}" width="5" height="${b.h}" rx="2" fill="${cfg.stroke}"/>
+        <text x="${b.x + 12}" y="${b.y + 14}" font-size="11.5" font-weight="700" fill="#0f172a">${esc(cfg.coreName)} · ${esc(n.ip)}</text>
+        <text x="${b.x + 12}" y="${b.y + 27}" font-size="9.5" fill="#475569">${esc(sub)}</text>
+      </g>
+    `);
+  });
+
+  // Real SGW (S1AP) summary box above GTP-U box (when present)
+  if (realSgws.length > 0) {
+    const sgwTip = `真实 SGW（从 S1AP InitialContextSetup / E-RABSetup 提取）：${realSgws.length} 个\n` +
+      realSgws.map((ip) => `${ip}  ← MME: ${realSgwMap.get(ip).join(", ")}`).join("\n");
+    parts.push(`
+      <g class="node-hover" data-tip="${esc(sgwTip)}">
+        <rect x="${upX}" y="${realSgwY}" width="${upW}" height="${realSgwBoxH}" rx="7"
+              fill="#ecfeff" stroke="#0284c7" stroke-width="1.5"/>
+        <text x="${upX + 10}" y="${realSgwY + 15}" font-size="11" font-weight="700" fill="#0369a1">真实 SGW（S1AP）：${realSgws.length} 个</text>
+    `);
+    realSgwLines.forEach((line, li) => {
+      parts.push(`
+        <text x="${upX + 10}" y="${realSgwY + 30 + li * 14}" font-size="9.5" font-weight="600" fill="#0f172a">${esc(line)}</text>
+      `);
+    });
+    parts.push(`</g>`);
+  }
+
+  // User-plane box(es) (right)
+  if (gtpu.length === 0) {
+    const upTip = `${cfg.upName}\n当前抓包仅含控制面信令，未出现 ${cfg.userIf} 节点`;
+    parts.push(`
+      <g class="node-hover" data-tip="${esc(upTip)}">
+        <rect x="${upX}" y="${upContY}" width="${upW}" height="${upH}" rx="8"
+              fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5,4"/>
+        <text x="${upX + upW / 2}" y="${upContY + 28}" text-anchor="middle" font-size="13" font-weight="700" fill="#64748b">${esc(cfg.upName)}</text>
+        <text x="${upX + upW / 2}" y="${upContY + 48}" text-anchor="middle" font-size="11" fill="#94a3b8">未在抓包中出现</text>
+      </g>
+    `);
+  } else {
+    const subnetSummaryTip = `${cfg.upName} · GTP-U 对端 IP 按 /24 网段归并 (${gtpu.length} 个 IP / ${gtpuSubnets.length} 个网段)\n` +
+      gtpuSubnets.map((sg) => `${sg.subnet}: ${sg.count} 个 IP, 共 ${sg.totalPkts} 包`).join("\n");
+    const allGroupedTip = gtpuSubnets.map((sg) => {
+      const head = `[${sg.subnet}] (${sg.count} IP · ${sg.totalPkts} pkts)`;
+      const lines = sg.items.map((g) => `  ${g.ip}  (${g.pkts} pkts · ${g.teid})`);
+      return head + "\n" + lines.join("\n");
+    }).join("\n\n");
+    const gtpuTitle = realSgws.length > 0
+      ? `GTP-U 对端 IP：${gtpu.length} 个（${gtpuSubnets.length} 网段）`
+      : `${cfg.upName} · GTP-U：${gtpu.length} 个（${gtpuSubnets.length} 网段）`;
+
+    parts.push(`
+      <rect x="${upX}" y="${upContY}" width="${upW}" height="${gtpuContH}" rx="8"
+            fill="${cfg.ranBg}" stroke="${cfg.stroke}" stroke-width="1.5"/>
+      <g class="node-hover" data-tip="${esc(subnetSummaryTip)}">
+        <text x="${upX + 10}" y="${upContY + 15}" font-size="11" font-weight="700" fill="${cfg.ranText}">${esc(gtpuTitle)}</text>
+      </g>
+    `);
+
+    if (showSubnetStrip) {
+      const stripY = upContY + 21;
+      const stripH = subnetStripH - 5;
+      parts.push(`
+        <g class="node-hover" data-tip="${esc(subnetSummaryTip)}">
+          <rect x="${upX + 8}" y="${stripY}" width="${upW - 16}" height="${stripH}" rx="5"
+                fill="#dbeafe" fill-opacity="0.65" stroke="#93c5fd" stroke-width="0.9"/>
+      `);
+      topSubnets.forEach((sg, si) => {
+        const sy = stripY + 13 + si * 14;
+        parts.push(`
+          <text x="${upX + 14}" y="${sy}" font-size="9.5" font-weight="600" fill="#1e3a8a">${esc(sg.subnet)} · ${sg.count} IP · ${sg.totalPkts} 包</text>
+        `);
+      });
+      parts.push(`</g>`);
+    }
+
+    showGtpu.forEach((g, gi) => {
+      const gy = upContY + gPadTop + gi * (gItemH + gItemGap);
+      const sub = getSubnet24(g.ip);
+      const gTip = `${cfg.upName} · ${g.ip}\n所属网段: ${sub}\n接口: ${cfg.userIf} (UDP 2152)\n示例 TEID: ${g.teid}\nGTP-U 包数: ${g.pkts}`;
+      const y1 = showSubnetStrip ? gy + 11.5 : gy + 13;
+      const y2 = showSubnetStrip ? gy + 21.5 : gy + 24;
+      parts.push(`
+        <g class="node-hover" data-tip="${esc(gTip)}">
+          <rect x="${upX + 8}" y="${gy}" width="${upW - 16}" height="${gItemH}" rx="5"
+                fill="#ffffff" stroke="${cfg.stroke}" stroke-width="1.1"/>
+          <text x="${upX + 14}" y="${y1}" font-size="10.5" font-weight="700" fill="#0f172a">${esc(g.ip)}</text>
+          <text x="${upX + 14}" y="${y2}" font-size="9" fill="#475569">GTP-U ${g.pkts} · ${esc(g.teid)}</text>
+        </g>
+      `);
+    });
+    if (extraGtpu > 0) {
+      parts.push(`
+        <g class="node-hover" data-tip="${esc(allGroupedTip)}">
+          <text x="${upX + upW / 2}" y="${upContY + gtpuContH - 6}" text-anchor="middle" font-size="10" fill="#475569">+ 其余 ${extraGtpu} 个节点（悬停查看全部）</text>
+        </g>
+      `);
+    }
+  }
+
+  parts.push(`</svg>`);
+  return parts.join("");
+}
+
+fetch("topo.json?t=" + Date.now())
+  .then((res) => {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  })
+  .then((d) => {
+    const s = d.summary || {};
+    const nt = d.network_topology;
+    if (!nt) {
+      document.getElementById("app").innerHTML =
+        '<div class="error-banner">topo.json 中缺少 network_topology 字段，请重新运行分析工具生成。</div>';
+      return;
+    }
+
+    const mmes = (nt.s1ap && nt.s1ap.mmes) || [];
+    const amfs = (nt.ngap && nt.ngap.amfs) || [];
+    const sgws = (nt.s1ap && nt.s1ap.gtpu_nodes) || [];
+    const upfs = (nt.ngap && nt.ngap.gtpu_nodes) || [];
+    document.getElementById("summary-bar").innerHTML = `
+      <span>分析文件数: <b>${s.files_analyzed || 0}</b></span>
+      <span>已解码信令: <b>${s.decoded_pdus || 0}</b></span>
+      <span>4G MME / SGW: <b>${mmes.length} / ${sgws.length}</b></span>
+      <span>5G AMF / UPF: <b>${amfs.length} / ${upfs.length}</b></span>
+      <span>图例: <b>控制面 (36412 / 38412) · 用户面 (UDP 2152) · 悬停查看完整信息</b></span>
+    `;
+
+    const svg4 = buildGenSvg({
+      id: "4g",
+      ranName: "eNB",
+      coreName: "MME",
+      upName: "SGW / PGW",
+      protoLabel: "S1AP",
+      ctrlIf: "S1-MME (36412)",
+      userIf: "S1-U (GTP-U)",
+      stroke: "#2563eb",
+      ranBg: "#eff6ff",
+      ranText: "#1d4ed8",
+      groupByMmeGroup: true,
+      maxGtpuShow: 6,
+      showSubnetStrip: true,
+      ran: nt.s1ap.enb || {},
+      coreNodes: mmes,
+      gtpuNodes: sgws
+    });
+
+    const svg5 = buildGenSvg({
+      id: "5g",
+      ranName: "gNB",
+      coreName: "AMF",
+      upName: "SMF / UPF",
+      protoLabel: "NGAP",
+      ctrlIf: "N2 (38412)",
+      userIf: "N3 (GTP-U)",
+      stroke: "#16a34a",
+      ranBg: "#f0fdf4",
+      ranText: "#15803d",
+      groupByMmeGroup: false,
+      maxGtpuShow: 3,
+      showSubnetStrip: false,
+      ran: nt.ngap.gnb || {},
+      coreNodes: amfs,
+      gtpuNodes: upfs
+    });
+
+    document.getElementById("app").innerHTML = `
+      <h2 class="gen-banner gen-4g">4G (LTE / S1-MME &amp; S1-U)<span class="legend">端口: 36412 (S1-MME) · 按 MME_GROUP_ID 分组</span></h2>
+      <div class="svg-card card-4g">${svg4}</div>
+      <hr class="gen-divider">
+      <h2 class="gen-banner gen-5g">5G (NR / N2 &amp; N3)<span class="legend">端口: 38412 (N2)</span></h2>
+      <div class="svg-card card-5g">${svg5}</div>
+    `;
+    bindTooltips();
+  })
+  .catch((err) => {
+    document.getElementById("summary-bar").innerHTML = "";
+    document.getElementById("app").innerHTML =
+      `<div class="error-banner">加载 topo.json 失败：${esc(err.message)}</div>`;
+  });
+</script>
+</body>
+</html>

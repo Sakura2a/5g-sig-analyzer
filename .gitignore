@@ -1,0 +1,60 @@
+# Build outputs
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+lr_offline_tool
+
+# Packet captures (large / sensitive)
+*.pcap
+*.pcapng
+*.cap
+
+# Generated analysis reports (contain capture-specific topology & IPs)
+# Note: index.html, topo-success.html, and topo-network.html are static frontend sources and remain tracked.
+topo.json
+topo.html
+topo-detail.html
+*_topo.json
+*_topo.html
+*_topo-detail.html
+dir_topo.*
+s1ap.json
+s1ap.html
+errors.json
+errors.html
+vm_topo.*
+
+# Logs, temp files, and local sensitive configs
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+.env
+.env.*
+*.local
+*.secret
+*.key
+*.pem
+config.local.*
+local_config.*
+
+# Editor / OS / Python cache
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

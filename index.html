@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>5g-sig-analyzer 网关控制台</title>
+<style>
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+html, body {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #f3f5f9;
+  color: #1f2937;
+  overflow: hidden;
+}
+.layout {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+}
+.sidebar {
+  width: 220px;
+  flex-shrink: 0;
+  background: #1f2937;
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid #111827;
+}
+.brand {
+  padding: 20px 18px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  border-bottom: 1px solid #374151;
+  color: #ffffff;
+}
+.brand span {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #9ca3af;
+}
+.nav-list {
+  list-style: none;
+  padding: 12px 10px;
+  flex: 1;
+  overflow-y: auto;
+}
+.nav-item {
+  margin-bottom: 6px;
+}
+.nav-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #d1d5db;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.nav-link:hover {
+  background: #374151;
+  color: #ffffff;
+}
+.nav-link.active {
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  background: #f3f5f9;
+}
+.frame-card {
+  flex: 1;
+  min-height: 0;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+.frame-card iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      5g-sig-analyzer
+      <span>离线信令分析视图</span>
+    </div>
+    <ul class="nav-list" id="nav-list"></ul>
+  </aside>
+  <main class="main">
+    <div class="frame-card">
+      <iframe id="content-frame" title="内容视图"></iframe>
+    </div>
+  </main>
+</div>
+
+<script>
+// 后续新增页面只需在此数组加一行：{ name: "页面名", url: "xxx.html" }
+const NAV_ITEMS = [
+  { name: "信令偶联拓扑", url: "topo.html" },
+  { name: "Cell / 核心网详情", url: "topo-detail.html" },
+  { name: "成功率分析", url: "topo-success.html" },
+  { name: "网络拓扑图", url: "topo-network.html" }
+];
+
+const navList = document.getElementById("nav-list");
+const frame = document.getElementById("content-frame");
+const buttons = [];
+
+function setActiveByIndex(idx) {
+  buttons.forEach((btn, i) => {
+    btn.classList.toggle("active", i === idx);
+  });
+}
+
+function loadPage(idx) {
+  if (idx < 0 || idx >= NAV_ITEMS.length) return;
+  setActiveByIndex(idx);
+  frame.src = NAV_ITEMS[idx].url + "?t=" + Date.now();
+}
+
+NAV_ITEMS.forEach((item, idx) => {
+  const li = document.createElement("li");
+  li.className = "nav-item";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "nav-link";
+  btn.textContent = item.name;
+  btn.addEventListener("click", () => loadPage(idx));
+  li.appendChild(btn);
+  navList.appendChild(li);
+  buttons.push(btn);
+});
+
+// 当用户在 iframe 内部点链接切换页面时，自动同步左侧高亮
+frame.addEventListener("load", () => {
+  try {
+    const pathname = frame.contentWindow.location.pathname;
+    const base = pathname.substring(pathname.lastIndexOf("/") + 1);
+    const matched = NAV_ITEMS.findIndex((item) => item.url === base);
+    if (matched !== -1) {
+      setActiveByIndex(matched);
+    }
+  } catch (e) {
+    // 忽略跨域限制
+  }
+});
+
+loadPage(0);
+</script>
+</body>
+</html>
